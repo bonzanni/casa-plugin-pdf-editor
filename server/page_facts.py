@@ -61,8 +61,49 @@ def place_sheet(page: pymupdf.Page, sheet: pymupdf.Document, x0: float, y0: floa
     page.show_pdf_page(to_page_rect(page, x0, y0, x1, y1), sheet, 0, rotate=page.rotation)
 
 
+def repeated_page(doc: pymupdf.Document) -> str | None:
+    """The refusal sentence when the page tree lists one page object twice (PyMuPDF's
+    copy_page writes that): anything drawn on one would appear on both."""
+    first: dict[int, int] = {}
+    for n in range(doc.page_count):
+        seen = first.setdefault(doc[n].xref, n)
+        if seen != n:
+            return (f"Pages {seen + 1} and {n + 1} are the same page in this PDF: anything written "
+                    "or signed on one would appear on both. Ask for a copy in which each page "
+                    "stands on its own.")
+    return None
+
+
+def ready_to_draw(doc: pymupdf.Document) -> None:
+    """Prepare an opened document for drawing: refuse one that repeats a page (also checked
+    when a document is opened; this covers documents stored before that check), and give
+    every page its own /Contents."""
+    reason = repeated_page(doc)
+    if reason:
+        raise ValueError(reason)
+    own_contents(doc)
+
+
+def own_contents(doc: pymupdf.Document) -> None:
+    """Give every page its own /Contents array. Pages may share one indirect array (an
+    optimiser merging identical pages writes that); PyMuPDF appends a drawing to that array
+    in place, which would put it on every page sharing it. The streams themselves stay
+    shared: drawing only adds streams."""
+    for page in doc:
+        kind, value = doc.xref_get_key(page.xref, "Contents")
+        if kind == "xref":
+            target = int(value.split()[0])
+            if not doc.xref_is_stream(target):
+                doc.xref_set_key(page.xref, "Contents", doc.xref_object(target, compressed=True))
+
+
 def _open_page(pdf: bytes, page: int) -> tuple[pymupdf.Document, pymupdf.Page]:
     doc = pymupdf.open(stream=pdf, filetype="pdf")
+    try:
+        ready_to_draw(doc)
+    except ValueError:
+        doc.close()
+        raise
     if not 1 <= page <= doc.page_count:
         n = doc.page_count
         doc.close()

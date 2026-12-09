@@ -7,8 +7,8 @@ import time
 import pytest
 
 from documents import RETENTION_S, Refused, Store
-from fixtures import (cropped_form, cropped_rotated_form, encrypted, flat_form, in_handoff,
-                      offset_form, offset_rotated_form, rotated_form, signed_flag_form, userunit_form)
+from fixtures import (cropped_form, cropped_rotated_form, encrypted, flat_form, in_handoff, offset_form, offset_rotated_form,
+                      repeated_page_form, rotated_form, signed_flag_form, userunit_form)
 from processes import WAIT, child, hold_the_lock
 
 
@@ -42,6 +42,7 @@ def test_signed_version_and_latest_unsigned(store, tmp_path):
     (lambda t: in_handoff(t, userunit_form(180)), "rotated"),
     (lambda t: in_handoff(t, userunit_form(270)), "rotated"),
     (lambda t: str(t / "elsewhere.pdf"), "handoff"),
+    (lambda t: in_handoff(t, repeated_page_form()), "same page"),
 ])
 def test_refusals_store_nothing(store, tmp_path, make, word):
     with pytest.raises(Refused) as e: store.open(make(tmp_path))

@@ -374,3 +374,186 @@ def embedded_fonts(pdf: bytes) -> dict[str, bytes]:
             if buffer:
                 out[f"{name}:{xref}" if name in out else name] = buffer
     return out
+
+
+def shared_contents_form() -> bytes:
+    """Two pages whose /Contents is one shared, indirect array (as an optimiser merging
+    identical pages writes it): the same text on both."""
+    doc = pymupdf.open()
+    for _ in range(2):
+        _new_page(doc)
+    doc[0].insert_text((72, 100), "Signature page")
+    stream = doc[0].get_contents()[0]
+    array = doc.get_new_xref()
+    doc.update_object(array, f"[{stream} 0 R]")
+    for page in doc:
+        doc.xref_set_key(page.xref, "Contents", f"{array} 0 R")
+    doc.xref_set_key(doc[1].xref, "Resources", doc.xref_get_key(doc[0].xref, "Resources")[1])
+    return doc.tobytes()
+
+
+def indirect_flags_form(flags_object: str) -> bytes:
+    """annotated_form(0) whose field's /F points to an indirect object holding ``flags_object``."""
+    doc = pymupdf.open(stream=annotated_form(0), filetype="pdf")
+    target = doc.get_new_xref()
+    doc.update_object(target, flags_object)
+    xref = doc[0].annot_xrefs()[0][0]
+    doc.xref_set_key(xref, "F", f"{target} 0 R")
+    return doc.tobytes()
+
+
+def annotated_form(flags: int = 4, layer_on: bool | None = None, rotation: int = 0,
+                   color: tuple[float, float, float] = (0, 0, 0)) -> bytes:
+    """flat_form with a text field 'fee' (FEE 5000) at displayed (72, 72, 300, 100) with annotation
+    ``flags`` and text ``color``; ``layer_on`` puts it on an optional-content layer in that state;
+    ``rotation`` turns the page."""
+    doc = _flat_doc()
+    page = doc[0]
+    page.set_rotation(rotation)
+    w = pymupdf.Widget()
+    w.field_type, w.field_name, w.field_value = pymupdf.PDF_WIDGET_TYPE_TEXT, "fee", "FEE 5000"
+    w.rect = pymupdf.Rect(72, 72, 300, 100) * page.derotation_matrix
+    w.text_color = color
+    widget = page.add_widget(w)
+    widget.set_flags(flags)
+    widget.update()
+    if layer_on is not None:
+        ocg = doc.add_ocg("Fee layer", on=layer_on)
+        doc.xref_set_key(widget.xref, "OC", f"{ocg} 0 R")
+    return doc.tobytes()
+
+
+def appearance_on_layer_form() -> bytes:
+    """annotated_form() whose field's normal appearance stream (not the field) is on a layer
+    switched off."""
+    doc = pymupdf.open(stream=annotated_form(), filetype="pdf")
+    ocg = doc.add_ocg("Off", on=False)
+    xref = doc[0].annot_xrefs()[0][0]
+    doc.xref_set_key(int(doc.xref_get_key(xref, "AP/N")[1].split()[0]), "OC", f"{ocg} 0 R")
+    return doc.tobytes()
+
+
+def note_over_field_form() -> bytes:
+    """annotated_form() with an opaque red square note over the field, added after it."""
+    doc = pymupdf.open(stream=annotated_form(), filetype="pdf")
+    page = doc[0]
+    note = page.add_rect_annot(pymupdf.Rect(72, 72, 300, 100))
+    note.set_colors(stroke=(1, 0, 0), fill=(1, 0, 0))
+    note.update()
+    return doc.tobytes()
+
+
+def appearance_name_taken_form() -> bytes:
+    """annotated_form() whose page already draws its own form XObject 'TOTAL DUE 900' (at
+    displayed (72, 300)) under the resource name Annot<field xref>, the name flattening uses."""
+    doc = pymupdf.open(stream=annotated_form(), filetype="pdf")
+    page = doc[0]
+    name = f"Annot{page.annot_xrefs()[0][0]}"
+    form = doc.get_new_xref()
+    doc.update_object(form, "<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources "
+                            "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>")
+    doc.update_stream(form, b"BT /F1 14 Tf 72 530 Td (TOTAL DUE 900) Tj ET")
+    page.wrap_contents()
+    kind, value = doc.xref_get_key(page.xref, "Resources")
+    if kind != "xref":
+        doc.xref_set_key(page.xref, f"Resources/XObject/{name}", f"{form} 0 R")
+    else:                                         # /Resources held in its own object
+        resources = int(value.split()[0])
+        kind, value = doc.xref_get_key(resources, "XObject")
+        if kind == "xref":
+            doc.xref_set_key(int(value.split()[0]), name, f"{form} 0 R")
+        elif kind == "null":
+            doc.xref_set_key(resources, "XObject", f"<< /{name} {form} 0 R >>")
+        else:
+            doc.xref_set_key(resources, f"XObject/{name}", f"{form} 0 R")
+    draw = doc.get_new_xref()
+    doc.update_object(draw, "<<>>")
+    doc.update_stream(draw, f"q /{name} Do Q".encode())
+    contents = [int(x) for x in page.get_contents()] + [draw]
+    doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in contents) + "]")
+    return doc.tobytes()
+
+
+def hidden_link_form() -> bytes:
+    """flat_form with a URI link whose flags say print-only (Print | NoView)."""
+    doc = _flat_doc()
+    page = doc[0]
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 72, 300, 100), "uri": "https://example.com"})
+    doc.xref_set_key(page.annot_xrefs()[0][0], "F", "36")
+    return doc.tobytes()
+
+
+def shared_resources_name_taken_form() -> bytes:
+    """Two pages sharing one /Resources: page 1 has the 'fee' field; page 2 has no annotations
+    and draws its own form XObject 'TOTAL DUE 900' under Annot<field xref>, the name flattening
+    page 1's field uses."""
+    doc = pymupdf.open(stream=annotated_form(), filetype="pdf")
+    first = doc[0]
+    name = f"Annot{first.annot_xrefs()[0][0]}"
+    kind, value = doc.xref_get_key(first.xref, "Resources")
+    if kind == "xref":
+        resources = int(value.split()[0])
+    else:
+        resources = doc.get_new_xref()
+        doc.update_object(resources, value)
+        doc.xref_set_key(first.xref, "Resources", f"{resources} 0 R")
+    second = _new_page(doc)
+    doc.xref_set_key(second.xref, "Resources", f"{resources} 0 R")
+    form = doc.get_new_xref()
+    doc.update_object(form, "<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources "
+                            "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>")
+    doc.update_stream(form, b"BT /F1 14 Tf 72 530 Td (TOTAL DUE 900) Tj ET")
+    kind, value = doc.xref_get_key(resources, "XObject")
+    if kind == "xref":
+        doc.xref_set_key(int(value.split()[0]), name, f"{form} 0 R")
+    elif kind == "null":
+        doc.xref_set_key(resources, "XObject", f"<< /{name} {form} 0 R >>")
+    else:
+        doc.xref_set_key(resources, f"XObject/{name}", f"{form} 0 R")
+    draw = doc.get_new_xref()
+    doc.update_object(draw, "<<>>")
+    doc.update_stream(draw, f"q /{name} Do Q".encode())
+    doc.xref_set_key(second.xref, "Contents", f"{draw} 0 R")
+    return doc.tobytes()
+
+
+def highlighted_form() -> bytes:
+    """flat_form with an ordinary yellow highlight over 'Initials and surname'."""
+    doc = _flat_doc()
+    page = doc[0]
+    page.add_highlight_annot(page.search_for("Initials and surname")[0])
+    return doc.tobytes()
+
+
+def repeated_page_form() -> bytes:
+    """flat_form with page 1 listed twice in the page tree (PyMuPDF's copy_page: one page object)."""
+    doc = _flat_doc()
+    doc.copy_page(0)
+    return doc.tobytes()
+
+
+def notes_form() -> bytes:
+    """annotated_form (one field) with ordinary comments: two overlapping half-opaque highlights,
+    a text note with a pop-up, and a file attachment."""
+    doc = pymupdf.open(stream=annotated_form(), filetype="pdf")
+    page = doc[0]
+    line = page.search_for("Initials and surname")[0]
+    for dx in (0, 30):
+        mark = page.add_highlight_annot(pymupdf.Rect(line.x0 + dx, line.y0, line.x1 + dx, line.y1))
+        mark.set_opacity(0.5)
+        mark.update()
+    page.add_text_annot((400, 100), "Amended fee: 5000")
+    page.add_file_annot((450, 100), b"Schedule A: repayment terms", "Schedule A.txt")
+    return doc.tobytes()
+
+
+def covered_place_form(opacity: float = 1.0, rect=(380, 430, 580, 520)) -> bytes:
+    """flat_form with a white filled square annotation over displayed ``rect`` (by default the
+    whole of a 150-point signature at (400, 500)), as a whiteout over an earlier entry, at
+    ``opacity``."""
+    doc = _flat_doc()
+    cover = doc[0].add_rect_annot(pymupdf.Rect(rect))
+    cover.set_colors(stroke=(1, 1, 1), fill=(1, 1, 1))
+    cover.set_opacity(opacity)
+    cover.update()
+    return doc.tobytes()

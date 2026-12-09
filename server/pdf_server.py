@@ -25,6 +25,7 @@ import time
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.utilities.types import Image
+from pydantic import BaseModel
 
 import casa_handoff
 import delivery
@@ -169,57 +170,79 @@ def undo_last_write(doc_id: str) -> list:
             _ok({"version": doc.version, "signed": doc.signed})]
 
 
+
 @mcp.tool()
 @_plain
-def send_pdf_to_chat(doc_id: str, caption: str = "") -> str:
+def send_pdf_to_chat(doc_id: str, caption: str = "", version: int | None = None) -> str:
     """Send the current version to the operator's chat, named '<file> (draft).pdf' or
     '<file> (signed).pdf', with an optional one-line caption. Use it to show a draft before
-    asking to sign, and to deliver the signed result. Also returns handoff_path, the same PDF
-    for another plugin (for example to attach to an email)."""
+    asking to sign, and to deliver the signed result. version, if given, must be the current
+    one (pass the version sign_pdf returned when delivering the signed result). Returns the
+    version sent (sign that version) and handoff_path, the same PDF for another plugin (for
+    example to attach to an email)."""
     docs = _docs()
-    with docs.locked():     # the name it is sent under and the bytes are one version's
+    with docs.locked():     # the name it is sent under, the version and the bytes are one version's
         doc = docs.get(doc_id)
+        if version is not None and version != doc.version:
+            raise ValueError(f"The document is now at version {doc.version}, not {version}; "
+                             "nothing was sent. Look at it again before sending.")
         data = docs.latest_bytes(doc_id)
-    return _ok(delivery.send_pdf(data, doc.filename, signed=doc.signed, caption=caption))
+    sent = delivery.send_pdf(data, doc.filename, signed=doc.signed, caption=caption)
+    return _ok({**sent, "version": doc.version})
+
+
+class Place(BaseModel):
+    """One place to sign: bottom-left (x, y) in points from the top-left of the page as
+    displayed, width in points."""
+    page: int
+    x: float
+    y: float
+    width: float
 
 
 @mcp.tool()
 @_plain
-def sign_pdf(doc_id: str, filename: str, version: int, look: str, page: int,
-             x: float, y: float, width: float, signer_name: str = "") -> list:
+def sign_pdf(doc_id: str, filename: str, version: int, look: str, places: list[Place],
+             signer_name: str = "") -> list:
     """Sign the current version after the operator approved this exact draft; needs their
     approval. filename and version must be the document's current ones (as last shown).
-    look 'handwritten' places the stored signature; 'stamp' draws a framed electronic-signature
-    stamp with signer_name and the time. (x, y) is the bottom-left corner in points from the
-    top-left of the page as displayed, width in points (height follows: the signature's aspect,
-    or width / 3 for the stamp). Then check the returned image and send_pdf_to_chat."""
+    places lists every place to sign in this document, each {page, x, y, width}: (x, y) is
+    the bottom-left corner in points from the top-left of the page as displayed, width in
+    points (height follows: the signature's aspect, or width / 3 for the stamp). One call,
+    so one approval, signs them all; a place missed can be signed later on the signed
+    version. look 'handwritten' places the stored signature; 'stamp' draws a framed
+    electronic-signature stamp with signer_name and the time. Then check the returned
+    images and send_pdf_to_chat."""
+    if look not in LOOKS:
+        raise ValueError(f"look must be 'handwritten' or 'stamp', not {look!r}.")
+    if not places:
+        raise ValueError("places must list at least one place to sign; nothing was signed.")
+    if look == "handwritten":
+        sig = _signatures().get()
+        if sig is None:
+            raise ValueError("no signature is stored; use look 'stamp' or register one")
+        draw = functools.partial(signature.draw_handwritten, sig_png=sig)
+    else:
+        if not signer_name.strip():
+            raise ValueError("look 'stamp' needs signer_name, the name written in the stamp.")
+        draw = functools.partial(signature.draw_stamp, signer_name=signer_name,
+                                 when=time.strftime("%Y-%m-%d %H:%M"))
     docs = _docs()
-    with docs.locked():     # the version is checked and the signed copy stored in one section
+    with docs.locked():     # check, read, draw and store as one step
         doc = docs.get(doc_id)
         if filename != doc.filename:
-            raise ValueError(f"The document is {doc.filename!r}, not {filename!r}; nothing was signed.")
+            raise ValueError(f"The document is {doc.filename!r}, not {filename!r}; "
+                             "nothing was signed.")
         if version != doc.version:
-            raise ValueError(f"the document changed since version {version}; show the current draft "
-                             "and ask again")
-        if doc.signed:
-            raise ValueError("already signed; write on it again to start a new unsigned version")
-        if look not in LOOKS:
-            raise ValueError(f"look must be 'handwritten' or 'stamp', not {look!r}.")
-        data = docs.latest_bytes(doc_id)
-        if look == "handwritten":
-            sig = _signatures().get()
-            if sig is None:
-                raise ValueError("no signature is stored; use look 'stamp' or register one")
-            signed = signature.draw_handwritten(data, sig, page=page, x=x, y=y, width=width)
-        else:
-            if not signer_name.strip():
-                raise ValueError("look 'stamp' needs signer_name, the name written in the stamp.")
-            signed = signature.draw_stamp(data, page=page, x=x, y=y, width=width,
-                                          signer_name=signer_name,
-                                          when=time.strftime("%Y-%m-%d %H:%M"))
+            raise ValueError(f"the document changed since version {version}; show the current "
+                             "draft and ask again")
+        signed = docs.version_bytes(doc_id, version)   # the approved version's own bytes
+        for p in places:   # every place is drawn before anything is stored: one refusal signs nothing
+            signed = draw(signed, page=p.page, x=p.x, y=p.y, width=p.width)
         new_version = docs.add_version(doc_id, signed, signed=True)
-    return [_image(page_facts.render(signed, page)),
-            _ok({"version": new_version, "signed": True, "page": page})]
+    pages = sorted({p.page for p in places})
+    return [*(_image(page_facts.render(signed, n)) for n in pages),
+            _ok({"version": new_version, "signed": True, "pages": pages})]
 
 
 @mcp.tool()

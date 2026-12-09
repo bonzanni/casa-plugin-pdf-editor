@@ -17,11 +17,11 @@ Then `send_pdf_to_chat` so the operator sees the draft.
 
 ## Signing
 
-Signing is a protected call: Casa asks the operator with an approval message that already names the file, the draft and the look. Call `sign_pdf` with the filename and the version you just showed. Do not announce the request or ask in prose and wait: the approval message is posted at the moment of the call and anything you write in that turn arrives under it, so a line, if you add one, must read right below it. If it is refused because the document changed, show the current draft and ask again.
+Signing is a protected call: Casa asks the operator with an approval message that already names the file, the draft and the look. Call `sign_pdf` with the filename and the `version` that `send_pdf_to_chat` returned for the draft you showed. Do not announce the request or ask in prose and wait: the approval message is posted at the moment of the call and anything you write in that turn arrives under it, so a line, if you add one, must read right below it. If it is refused because the document changed, show the current draft and ask again.
 
-Check `signature_status` first. If a signature is stored, the look is `handwritten`; if none is, it is `stamp`, a framed "signed electronically" box with the name in a script font, which needs `signer_name`. Tell the operator which one applies when you show the draft, in an earlier turn than the signing call. Try the position first with a `placeholder` mark in `preview_only` mode, the same size as the signature: for handwritten the height is the width times `aspect` from `signature_status`, for the stamp a third of the width. `sign_pdf` takes the bottom-left corner.
+Check `signature_status` first. If a signature is stored, the look is `handwritten`; if none is, it is `stamp`, a framed "signed electronically" box with the name in a script font, which needs `signer_name`. Tell the operator which one applies when you show the draft, in an earlier turn than the signing call. A document often has more than one place to sign (several pages, several parties' blocks for the same person): find every one before signing and pass them all in `places`, so one approval signs the whole document. Try the positions first with `placeholder` marks in `preview_only` mode, the same size as the signature: for handwritten the height is the width times `aspect` from `signature_status`, for the stamp a third of the width. Each place gives the bottom-left corner. If a place was missed, sign the signed version again with just that place.
 
-After signing, `send_pdf_to_chat` again. To email the file, pass the `handoff_path` it returns to the Gmail plugin's attachment argument; only that tool returns a path.
+After signing, `send_pdf_to_chat` again with the `version` `sign_pdf` returned. To email the file, pass the `handoff_path` it returns to the Gmail plugin's attachment argument; only that tool returns a path.
 
 ## Registering a signature
 
@@ -35,5 +35,5 @@ The operator sends a photo of their signature on white paper. Get it into the ha
 - A text field cannot show characters outside Western European encoding (the refusal says so); use a text mark there instead.
 - After setting form fields, look at each one (zoom with `look_at_page`'s `region`, using the `rect` in the report): a small field can clip a value the report accepted.
 - The plugin only adds to the page. It cannot remove printed dots or text.
-- A signed version is final and flattened. Writing again starts from the last unsigned version and needs a new signature.
+- A signed version has its form fields flattened; comments stay. Signing it again adds signatures; writing on it starts from the last unsigned version and needs every signature again.
 - A refusal is a sentence to relay or act on, not something to retry unchanged.

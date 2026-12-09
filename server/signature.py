@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 
@@ -317,16 +318,116 @@ def _place(page: pymupdf.Page, x: float, y: float,
     return shown
 
 
+_ROUNDING = 2   # flattening may round a colour by this much (a highlight: 1-2 levels)
+_HIDDEN = pymupdf.PDF_ANNOT_IS_HIDDEN
+_INVISIBLE = pymupdf.PDF_ANNOT_IS_INVISIBLE
+
+
+def _flags(doc: pymupdf.Document, xref: int) -> int | None:
+    """An annotation's /F flags, following one indirect reference; 0 when absent, None when
+    they are not a plain integer."""
+    kind, value = doc.xref_get_key(xref, "F")
+    if kind == "xref":
+        value = doc.xref_object(int(value.split()[0]), compressed=True).strip()
+        kind = "int" if re.fullmatch(r"[+-]?\d+", value) else "other"
+    if kind == "null":
+        return 0
+    return int(value) if kind == "int" else None
+
+
+def _viewers_differ(doc: pymupdf.Document, xref: int) -> bool:
+    """Whether viewers can show this field differently from MuPDF, whose rendering the
+    comparison in :func:`_bake` checks: marked Invisible (PDF.js shows such a field, MuPDF does
+    not), on a layer (the operator's viewer can switch it), or flags that are not a number.
+    Hidden ones show nowhere."""
+    flags = _flags(doc, xref)
+    if flags is not None and flags & _HIDDEN:
+        return False
+    return (flags is None or bool(flags & _INVISIBLE)
+            or doc.xref_get_key(xref, "OC")[0] != "null")
+
+
+def _look(doc: pymupdf.Document, n: int) -> bytes:
+    """Page ``n`` (0-based) as shown on screen, annotations included: RGB at 72 dpi. Colour,
+    not grey: a light colour such as yellow on white barely moves the grey."""
+    return doc[n].get_pixmap(alpha=False).samples
+
+
+def _same(a: bytes, b: bytes) -> bool:
+    return a == b or (len(a) == len(b) and all(abs(x - y) <= _ROUNDING for x, y in zip(a, b)))
+
+
+def _fields(page: pymupdf.Page) -> list[int]:
+    return [xref for xref, kind, _ in page.annot_xrefs() if kind == pymupdf.PDF_ANNOT_WIDGET]
+
+
+def _bake(doc: pymupdf.Document) -> None:
+    """Flatten the form fields into the page content, so the signature is drawn over them and
+    they cannot be changed afterwards; comments, highlights and attachments stay as they are
+    (flattening them would lose a note's text or an attached file). Refused if that changes
+    how any page looks: whether flattening keeps a page's look depends on more than can be
+    listed (flags, layers on the field or on its appearance, rotation, resource names shared
+    between pages, a note left over a flattened field), so every page is rendered before and
+    after and must come out the same, up to rounding. Measured on PyMuPDF 1.28.2: ordinary
+    fields flatten to the identical image; every hidden or layered value found moves hundreds
+    of values by far more. Fields that other viewers show differently from MuPDF are refused
+    first. A document without fields has nothing to flatten and is left alone."""
+    if not any(_fields(page) for page in doc):
+        return
+    for page in doc:
+        if any(_viewers_differ(doc, xref) for xref in _fields(page)):
+            raise ValueError(
+                f"Page {page.number + 1} has a form field that viewers can show differently "
+                "(marked invisible, on a layer, or with flags that cannot be read); nothing was "
+                "signed. Tell the operator and ask for an ordinary or flat version of the "
+                "document.")
+    before = [_look(doc, n) for n in range(doc.page_count)]
+    doc.bake(annots=False)
+    flat = pymupdf.open(stream=doc.tobytes(), filetype="pdf")   # reopened: a loaded page keeps its old look
+    try:
+        for n, shown in enumerate(before):
+            if not _same(_look(flat, n), shown):
+                raise ValueError(
+                    f"Flattening the form fields for signing would change how page "
+                    f"{n + 1} looks; nothing was signed. Something in the document is hidden, "
+                    "layered or drawn in a way the signed copy cannot keep: tell the operator and "
+                    "ask for an ordinary or flat version of the document.")
+    finally:
+        flat.close()
+
+
+def _signed(doc: pymupdf.Document, page: int, place: pymupdf.Rect, draw) -> bytes:
+    """Run ``draw`` on page ``page`` (1-based) of the flattened ``doc`` and return the bytes,
+    refusing when an annotation left on the page (comments are not flattened) shows over the
+    signature's displayed rectangle ``place``: rendered with annotations and without, the place
+    must look the same, up to rounding. Any cover refuses, whole or partial, opaque or
+    see-through; the operator's assistant then picks a place nothing covers."""
+    draw(doc[page - 1])
+    out = doc.tobytes(garbage=3, deflate=True)
+    if not doc[page - 1].annot_xrefs():
+        return out   # nothing on the page can cover a signature drawn last
+    signed = pymupdf.open(stream=out, filetype="pdf")
+    try:
+        look = lambda annots: signed[page - 1].get_pixmap(alpha=False, annots=annots, clip=place).samples
+        covered = not _same(look(True), look(False))
+    finally:
+        signed.close()
+    if covered:
+        raise ValueError(f"A note or other annotation lies over the place for the signature on page "
+                         f"{page}; nothing was signed. Choose a place it does not cover.")
+    return out
+
+
 def draw_handwritten(pdf: bytes, sig_png: bytes, *, page: int, x: float, y: float, width: float) -> bytes:
     """``sig_png`` with its bottom-left at displayed (x, y), ``width`` points wide, aspect
     kept, upright as displayed; fields and annotations baked. New bytes; ``pdf`` is untouched."""
     doc, pg = _open_page(pdf, page)
     try:
-        rect = to_page_rect(pg, *_place(pg, x, y, width, width * aspect(sig_png), "signature"))
+        shown = _place(pg, x, y, width, width * aspect(sig_png), "signature")
+        rect = to_page_rect(pg, *shown)
         rotation = pg.rotation
-        doc.bake()   # first: baked field appearances are appended to the content, over the mark
-        doc[page - 1].insert_image(rect, stream=sig_png, rotate=rotation)
-        return doc.tobytes(garbage=3, deflate=True)
+        _bake(doc)   # first: baked field appearances are appended to the content, over the mark
+        return _signed(doc, page, shown, lambda p: p.insert_image(rect, stream=sig_png, rotate=rotation))
     finally:
         doc.close()
 
@@ -385,10 +486,9 @@ def draw_stamp(pdf: bytes, *, page: int, x: float, y: float, width: float,
         rect = _place(pg, x, y, width, width / 3, "stamp")
         stamp = _stamp(width, width / 3, signer_name, when)
         try:
-            doc.bake()   # first: baked field appearances are appended to the content, over the mark
-            place_sheet(doc[page - 1], stamp, *rect)
+            _bake(doc)   # first: baked field appearances are appended to the content, over the mark
+            return _signed(doc, page, rect, lambda p: place_sheet(p, stamp, *rect))
         finally:
             stamp.close()
-        return doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()

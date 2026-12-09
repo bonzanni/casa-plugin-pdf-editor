@@ -34,8 +34,8 @@ Assign it to the main assistant: getting a file sent in chat into the plugin nee
 | `look_at_page` | One page's image (with a ruler in PDF points) and facts; `region` zooms in on an area at double resolution |
 | `write_on_pdf` | Add marks (text, tick, cross, strike, and a grey `placeholder` box for trying a position) and form-field values, making a new version. Returns a report per item and images of the pages touched. `preview_only` draws without storing |
 | `undo_last_write` | Drop the current version and go back to the one before (a signing is undone too) |
-| `send_pdf_to_chat` | Send the current version to your chat as `(draft)` or `(signed)`, and return `handoff_path`, the same PDF for another plugin. The only tool that returns a path |
-| `sign_pdf` ⚠️ | Sign the current version with the `handwritten` or `stamp` look. Names the file and version; a version other than the current one is refused |
+| `send_pdf_to_chat` | Send the current version to your chat as `(draft)` or `(signed)`, and return the `version` sent and `handoff_path`, the same PDF for another plugin. The only tool that returns a path |
+| `sign_pdf` ⚠️ | Sign the current version with the `handwritten` or `stamp` look, at every place listed in `places` (one approval). Names the file and version; a version other than the current one is refused. A signed version can be signed again to add a place |
 | `preview_signature` | Clean a photo of a handwritten signature and show you the result in chat; returns a `preview_id` |
 | `store_signature` ⚠️ | Store the previewed signature (named by its `preview_id`) as the one used for signing, replacing any earlier one |
 | `signature_status` | Whether a signature is stored (and its height-to-width `aspect`), and whether a preview is pending |
@@ -58,7 +58,7 @@ There are two looks:
 - **handwritten**, when a signature is stored: your signature, background removed, placed where the assistant decides.
 - **stamp**, when none is stored: a framed box captioned "signed electronically" with the signer's name in a handwriting-style font, and the name and time in small print (for example `A. Example`).
 
-The assistant says beforehand which look applies. The signed version is final: form fields are flattened, and writing on it again starts from the last unsigned version and needs a new signature.
+The assistant says beforehand which look applies. The signed version is final: form fields are flattened (comments, highlights and attachments stay as they are), and writing on it again starts from the last unsigned version and needs a new signature.
 
 **Register** a signature by signing a sheet of white paper, photographing it and sending the photo to the assistant, saying it is your signature. You get a cleaned preview in chat; if it is sideways, say so and the assistant rotates it. When you are happy, the assistant stores it and Casa asks you to approve. **Replace** it the same way. **Remove** it by asking the assistant (Casa asks you to approve). The signature is stored only in the plugin's data directory.
 
@@ -67,6 +67,7 @@ The assistant says beforehand which look applies. The signed version is final: f
 - A visual signature only, as above. One signature per install.
 - A document with a rotated page whose visible area is offset or scaled (rotated and cropped, rotated with an offset page box, or rotated with a scaled page unit) is refused when opened. Encrypted files and XFA forms are refused too.
 - Add-only editing: the plugin cannot remove or change what is printed on the page, and does no page operations.
+- Signing flattens form fields, and refuses a document where that would change how a page looks on screen (for example a field hidden on screen, kept upright on a turned page, or covered by a note), or where a field is on a layer or marked invisible, which viewers show differently. A document that lists the same page twice is refused when opened. A signature place with a comment or other annotation over it (even a see-through highlight) is refused, so the assistant picks another place; a comment the plugin's engine does not show (on a layer that is off, or marked invisible) is not seen there. The check renders pages the way the plugin's PDF engine (MuPDF) shows them; another viewer can differ in rarer ways. A field shown on screen but not meant for printing does print once signed.
 - Form text fields take only Western European characters; for other characters the assistant writes a text mark instead, which covers what the bundled DejaVu Sans font has.
 - The signature photo you send also sits in Casa's inbox and handoff folder for their normal retention (seven days in the handoff folder), which the plugin does not control.
 - Working documents are kept 7 days, then removed.

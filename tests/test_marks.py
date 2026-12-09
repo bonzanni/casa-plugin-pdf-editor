@@ -1,9 +1,10 @@
 import pymupdf
+import pytest
 
 import os
 
-from fixtures import (blank_page, cropped_form, field_form, flat_form, fonts_premapped, has_ink, ink_in, radio_form,
-                      raw_span, rotated_field_form, rotated_form)
+from fixtures import (blank_page, cropped_form, field_form, flat_form, fonts_premapped, has_ink, ink_in, radio_form, raw_span,
+                      repeated_page_form, rotated_field_form, rotated_form, shared_contents_form)
 from marks import apply
 from page_facts import facts, to_page_rect
 
@@ -441,3 +442,15 @@ def test_a_value_that_fits_every_widget_of_the_field_shows_in_each():
     out, report, pages = apply(_one_field_two_widgets(rects), [], {"f": "ABCD"})
     assert report[0]["ok"] is True and pages == [1, 2] and len(report[0]["widgets"]) == 2
     assert _baked_in(out, rects) == ["ABCD", "ABCD"]
+
+
+def test_a_mark_lands_only_on_its_page_when_pages_share_content():
+    new, report, touched = apply(shared_contents_form(), [{"kind": "text", "page": 1, "x": 72, "y": 300, "text": "Only here"}], None)
+    doc = pymupdf.open(stream=new, filetype="pdf")
+    assert touched == [1] and "Only here" in doc[0].get_text() and "Only here" not in doc[1].get_text()
+    assert "Signature page" in doc[1].get_text()
+
+
+def test_marks_refuse_a_document_that_repeats_a_page():                # one stored before the open-time check
+    with pytest.raises(ValueError, match="Pages 1 and 2 are the same page"):
+        apply(repeated_page_form(), [{"kind": "text", "page": 1, "x": 72, "y": 300, "text": "x"}], None)
