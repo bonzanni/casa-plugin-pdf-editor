@@ -22,7 +22,7 @@ import tempfile
 
 import pymupdf
 
-from page_facts import _open_page, place_sheet, to_page_rect
+from page_facts import _open_page, place_sheet, ready_to_draw, to_page_rect
 
 _FONTS = os.path.join(os.path.dirname(__file__), "fonts")
 _CAVEAT_FILE = os.path.join(_FONTS, "Caveat-Regular.ttf")
@@ -396,6 +396,19 @@ def _bake(doc: pymupdf.Document) -> None:
         flat.close()
 
 
+def _open_to_draw(pdf: bytes, page: int) -> tuple[pymupdf.Document, pymupdf.Page]:
+    """Open page ``page`` for signing: refused when the document repeats a page, and every
+    page given its own /Contents. Only drawing checks this; viewing and undo never refuse a
+    document already stored."""
+    doc, pg = _open_page(pdf, page)
+    try:
+        ready_to_draw(doc)
+    except ValueError:
+        doc.close()
+        raise
+    return doc, pg
+
+
 def _signed(doc: pymupdf.Document, page: int, place: pymupdf.Rect, draw) -> bytes:
     """Run ``draw`` on page ``page`` (1-based) of the flattened ``doc`` and return the bytes,
     refusing when an annotation left on the page (comments are not flattened) shows over the
@@ -421,7 +434,7 @@ def _signed(doc: pymupdf.Document, page: int, place: pymupdf.Rect, draw) -> byte
 def draw_handwritten(pdf: bytes, sig_png: bytes, *, page: int, x: float, y: float, width: float) -> bytes:
     """``sig_png`` with its bottom-left at displayed (x, y), ``width`` points wide, aspect
     kept, upright as displayed; fields and annotations baked. New bytes; ``pdf`` is untouched."""
-    doc, pg = _open_page(pdf, page)
+    doc, pg = _open_to_draw(pdf, page)
     try:
         shown = _place(pg, x, y, width, width * aspect(sig_png), "signature")
         rect = to_page_rect(pg, *shown)
@@ -481,7 +494,7 @@ def draw_stamp(pdf: bytes, *, page: int, x: float, y: float, width: float,
     """A framed stamp, bottom-left at displayed (x, y), ``width`` x ``width / 3`` points:
     caption, the name in Caveat, and the name and ``when`` small at the bottom right.
     Upright as displayed; fields and annotations baked. New bytes; ``pdf`` is untouched."""
-    doc, pg = _open_page(pdf, page)
+    doc, pg = _open_to_draw(pdf, page)
     try:
         rect = _place(pg, x, y, width, width / 3, "stamp")
         stamp = _stamp(width, width / 3, signer_name, when)

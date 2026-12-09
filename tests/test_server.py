@@ -13,7 +13,7 @@ import delivery
 import marks as marks_mod
 import signature
 from documents import Store
-from fixtures import flat_form, in_handoff, photo, signed_flag_form
+from fixtures import flat_form, in_handoff, photo, repeated_page_form, signed_flag_form
 from processes import WAIT, call_once, child, write_each, write_until_told
 
 REFERENCE = "casa-cap-" + "0" * 32
@@ -657,3 +657,23 @@ def test_send_refuses_when_the_document_is_not_at_the_version_named(server, tmp_
         call("send_pdf_to_chat", doc_id=doc, version=2)
     assert sent == []
     assert js(call("send_pdf_to_chat", doc_id=doc, version=1))["version"] == 1 and sent == [1]
+
+
+def test_a_stored_document_that_repeats_a_page_can_still_be_viewed_and_undone(server, tmp_path, monkeypatch):
+    import page_facts                                       # stored by 0.2.0, before the open-time check
+    monkeypatch.setattr(page_facts, "repeated_page", lambda doc: None)
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, repeated_page_form())))["doc_id"]
+    store = Store(str(tmp_path / "data"))
+    for _ in range(2):
+        store.add_version(doc, repeated_page_form())
+    monkeypatch.undo()
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "data"))
+    assert js(call("look_at_page", doc_id=doc))["version"] == 2
+    undone = call("undo_last_write", doc_id=doc)
+    assert js(undone)["version"] == 1 and len(undone) == 2                 # the undo and its preview
+    assert [v["n"] for v in json.load(open(tmp_path / "data" / "documents" / doc / "meta.json"))["versions"]] == [0, 1]
+    with pytest.raises(Exception, match="Pages 1 and 2 are the same page"):
+        call("write_on_pdf", doc_id=doc, marks=text("x"))
+    with pytest.raises(Exception, match="Pages 1 and 2 are the same page"):
+        call("sign_pdf", doc_id=doc, version=1, **SIGN)
+

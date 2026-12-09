@@ -99,11 +99,6 @@ def own_contents(doc: pymupdf.Document) -> None:
 
 def _open_page(pdf: bytes, page: int) -> tuple[pymupdf.Document, pymupdf.Page]:
     doc = pymupdf.open(stream=pdf, filetype="pdf")
-    try:
-        ready_to_draw(doc)
-    except ValueError:
-        doc.close()
-        raise
     if not 1 <= page <= doc.page_count:
         n = doc.page_count
         doc.close()
