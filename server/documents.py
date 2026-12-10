@@ -34,6 +34,7 @@ from dataclasses import dataclass
 import pymupdf
 
 import casa_handoff
+import page_facts
 
 RETENTION_S = 7 * 24 * 3600
 MAX_BYTES = 25_000_000
@@ -141,6 +142,9 @@ def _check_pdf(data: bytes) -> tuple[int, bool]:
             raise Refused("The PDF is protected by a password; ask for an unprotected copy.")
         if doc.page_count < 1:
             raise Refused("The PDF has no pages.")
+        repeated = page_facts.repeated_page(doc)
+        if repeated:
+            raise Refused(repeated)
         if doc.xref_get_key(doc.pdf_catalog(), "AcroForm/XFA")[0] != "null":
             raise Refused("The PDF is an XFA form, which this plugin cannot fill or show "
                           "reliably; ask for a flat or ordinary PDF version.")
@@ -292,6 +296,15 @@ class Store:
     def latest_bytes(self, doc_id: str) -> bytes:
         path, meta = self._meta(doc_id)
         return self._read(path, meta["versions"][-1]["n"])
+
+    @_under_lock
+    def version_bytes(self, doc_id: str, n: int) -> bytes:
+        """The bytes of version ``n``, which must be in the history."""
+        path, meta = self._meta(doc_id)
+        if not any(v["n"] == n for v in meta["versions"]):
+            raise Refused(f"Version {n} of this document no longer exists; show the current "
+                          "draft and ask again.")
+        return self._read(path, n)
 
     @_under_lock
     def latest_unsigned_bytes(self, doc_id: str) -> bytes:

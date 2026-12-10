@@ -18,7 +18,7 @@ import os
 
 import pymupdf
 
-from page_facts import place_sheet, radio_buttons, to_displayed, to_page, to_page_rect
+from page_facts import place_sheet, ready_to_draw, radio_buttons, to_displayed, to_page, to_page_rect
 
 _FONT_FILE = os.path.join(os.path.dirname(__file__), "fonts", "DejaVuSans.ttf")
 _FONT_NAME = "dvs"
@@ -306,6 +306,11 @@ def apply(pdf: bytes, marks: list[dict], fields: dict[str, object]) -> tuple[byt
     The input bytes are never modified.
     """
     doc = pymupdf.open(stream=pdf, filetype="pdf")
+    try:
+        ready_to_draw(doc)
+    except ValueError:
+        doc.close()
+        raise
     sheets: dict[int, pymupdf.Document] = {}   # page number -> the plugin's own sheet of text marks
     try:
         report: list[dict] = []

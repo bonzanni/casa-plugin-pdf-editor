@@ -4,7 +4,10 @@ import time
 import pymupdf
 import pytest
 
-from fixtures import (cropped_form, field_form, flat_form, landmark_signature, photo, rotated_form, sideways,
+from fixtures import (annotated_form, appearance_name_taken_form, appearance_on_layer_form, covered_place_form, cropped_form,
+                      field_form, flat_form, hidden_link_form, highlighted_form, indirect_flags_form, ink_in,
+                      landmark_signature, note_over_field_form, notes_form, photo, repeated_page_form,
+                      rotated_form, shared_contents_form, shared_resources_name_taken_form, sideways,
                       white_field_form, with_orientation)
 from signature import SignatureStore, aspect, clean, draw_handwritten, draw_stamp, preview
 
@@ -199,3 +202,128 @@ def test_stamp_on_a_rotated_page_is_upright_where_displayed():
     assert caption["dir"] == (0.0, -1.0)
     shown = pymupdf.Point(caption["origin"]) * pymupdf.open(stream=out, filetype="pdf")[0].rotation_matrix
     assert 100 <= shown.x <= 140 and 340 <= shown.y <= 360
+
+
+_LOOKS = {
+    "stamp": lambda pdf, **k: draw_stamp(pdf, signer_name="A. Example", when="2026-12-09 18:00", **k),
+    "handwritten": lambda pdf, **k: draw_handwritten(pdf, landmark_signature(), **k),
+}
+
+
+@pytest.mark.parametrize("look", sorted(_LOOKS))
+def test_a_signature_lands_only_on_its_page_when_pages_share_content(look):
+    out = _LOOKS[look](shared_contents_form(), page=1, x=72, y=700, width=150)
+    box = (72, 640, 222, 700)
+    assert ink_in(out, 1, box) > 0 and ink_in(out, 2, box) == 0
+
+
+_NO_ROTATE, _NO_ZOOM, _INVISIBLE = pymupdf.PDF_ANNOT_IS_NO_ROTATE, pymupdf.PDF_ANNOT_IS_NO_ZOOM, pymupdf.PDF_ANNOT_IS_INVISIBLE
+_FEE = (72, 72, 300, 100)
+
+
+@pytest.mark.parametrize("look", sorted(_LOOKS))
+@pytest.mark.parametrize("form", [
+    lambda: annotated_form(36),                                  # print only: hidden on screen
+    lambda: annotated_form(36, color=(1, 1, 0)),                 # the same in yellow: faint in grey, plain in colour
+    lambda: annotated_form(32),                                  # hidden on screen
+    lambda: indirect_flags_form("36"),                           # the same, flags kept in another object
+    lambda: annotated_form(4 | _NO_ROTATE, rotation=90),         # kept upright on a turned page
+    appearance_on_layer_form,                                    # its appearance on a layer switched off
+    appearance_name_taken_form,                                  # flattening would replace the page's own drawing
+    note_over_field_form,                                        # the note, left as it is, would cover the flat field
+    lambda: annotated_form(36, color=(0.9, 0.9, 0.9)),           # light grey: a small move in every channel
+])
+def test_signing_refuses_when_flattening_would_change_how_a_page_looks(look, form):
+    with pytest.raises(ValueError, match="would change how page 1 looks; nothing was signed"):
+        _LOOKS[look](form(), page=1, x=400, y=500, width=150)
+
+
+@pytest.mark.parametrize("form", [
+    lambda: annotated_form(4),
+    lambda: annotated_form(0),                                   # screen-only: seen by the operator; prints once signed
+    lambda: annotated_form(4 | _NO_ZOOM | _NO_ROTATE),           # unrotated page: nothing to keep upright
+    lambda: annotated_form(4, rotation=90),
+    lambda: annotated_form(pymupdf.PDF_ANNOT_IS_HIDDEN, layer_on=False),   # hidden everywhere: nothing to differ
+    lambda: annotated_form(pymupdf.PDF_ANNOT_IS_HIDDEN | _INVISIBLE),
+    highlighted_form,                                            # flattening rounds it by a level or two
+    lambda: indirect_flags_form("4"),
+    hidden_link_form,                                            # a link draws nothing either way
+])
+def test_signing_flattens_what_stays_as_the_operator_saw_it(form):
+    pdf = form()
+    shown = pymupdf.open(stream=pdf, filetype="pdf")[0].get_pixmap(clip=pymupdf.Rect(_FEE)).samples
+    out = _LOOKS["stamp"](pdf, page=1, x=400, y=500, width=150)
+    flat = pymupdf.open(stream=out, filetype="pdf")[0]
+    assert flat.get_pixmap(clip=pymupdf.Rect(_FEE)).samples == shown and list(flat.widgets()) == []
+
+
+def test_signing_refuses_when_flattening_would_change_a_page_without_annotations():
+    pdf = shared_resources_name_taken_form()
+    assert "TOTAL DUE 900" in pymupdf.open(stream=pdf, filetype="pdf")[1].get_text()
+    with pytest.raises(ValueError, match="would change how page 2 looks; nothing was signed"):
+        _LOOKS["stamp"](pdf, page=1, x=400, y=500, width=150)
+
+
+def test_a_document_without_annotations_is_not_flattened_or_compared(monkeypatch):
+    import signature
+    monkeypatch.setattr(signature, "_look", lambda *a: pytest.fail("rendered a page with nothing to flatten"))
+    out = _LOOKS["stamp"](flat_form(), page=1, x=400, y=500, width=150)
+    assert ink_in(out, 1, (400, 450, 550, 500)) > 0
+
+
+@pytest.mark.parametrize("look", sorted(_LOOKS))
+@pytest.mark.parametrize("form", [
+    lambda: annotated_form(4 | _INVISIBLE),                      # PDF.js shows it, MuPDF does not
+    lambda: indirect_flags_form("5"),                            # the same, flags kept in another object
+    lambda: indirect_flags_form("(36)"),                         # flags that are not a number
+    lambda: annotated_form(layer_on=False),                      # the operator's viewer can switch a layer
+    lambda: annotated_form(layer_on=True),
+])
+def test_signing_refuses_fields_that_viewers_show_differently(look, form):
+    with pytest.raises(ValueError, match="viewers can show differently .* nothing was signed"):
+        _LOOKS[look](form(), page=1, x=400, y=500, width=150)
+
+
+def test_signing_leaves_comments_and_attachments_as_they_are():
+    pdf = notes_form()
+    kinds = lambda data: sorted(t for _, t, _ in pymupdf.open(stream=data, filetype="pdf")[0].annot_xrefs())
+    out = _LOOKS["stamp"](pdf, page=1, x=400, y=500, width=150)
+    assert kinds(out) == sorted(k for k in kinds(pdf) if k != pymupdf.PDF_ANNOT_WIDGET)   # only the field went
+    page = pymupdf.open(stream=out, filetype="pdf")[0]
+    assert any(a.info["content"] == "Amended fee: 5000" for a in page.annots())
+    attached = [a for a in page.annots() if a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT][0]
+    assert attached.get_file() == b"Schedule A: repayment terms"
+
+
+def test_a_note_that_viewers_show_differently_is_left_alone():
+    doc = pymupdf.open(stream=annotated_form(), filetype="pdf")   # a field, so flattening runs
+    note = doc[0].add_text_annot((400, 100), "A comment")
+    note.set_flags(4 | _INVISIBLE)
+    note.update()
+    out = _LOOKS["stamp"](doc.tobytes(), page=1, x=400, y=500, width=150)
+    assert [a.info["content"] for a in pymupdf.open(stream=out, filetype="pdf")[0].annots()] == ["A comment"]
+
+
+@pytest.mark.parametrize("look", sorted(_LOOKS))
+@pytest.mark.parametrize("cover", [
+    lambda: covered_place_form(1.0),
+    lambda: covered_place_form(0.95),                            # nearly opaque: a pale ghost of the signature
+    lambda: covered_place_form(1.0, rect=(410, 462, 540, 490)),  # the middle of it: the stamp's name
+    lambda: covered_place_form(0.3),                             # see-through: still over the signature
+    lambda: _LOOKS["stamp"](covered_place_form(), page=1, x=72, y=720, width=150),   # a page signed elsewhere
+])
+def test_signing_refuses_a_place_covered_by_an_annotation(look, cover):
+    with pytest.raises(ValueError, match="lies over the place for the signature on page 1; nothing was signed"):
+        _LOOKS[look](cover(), page=1, x=400, y=500, width=150)
+
+
+@pytest.mark.parametrize("look", sorted(_LOOKS))
+def test_signing_beside_an_annotation_shows(look):
+    out = _LOOKS[look](covered_place_form(), page=1, x=72, y=720, width=150)
+    assert ink_in(out, 1, (72, 680, 222, 720)) > 0
+
+
+@pytest.mark.parametrize("look", sorted(_LOOKS))
+def test_signing_refuses_a_document_that_repeats_a_page(look):   # one stored before the open-time check
+    with pytest.raises(ValueError, match="Pages 1 and 2 are the same page"):
+        _LOOKS[look](repeated_page_form(), page=1, x=400, y=500, width=150)
