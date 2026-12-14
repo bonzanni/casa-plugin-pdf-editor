@@ -156,9 +156,9 @@ def _draw(page: pymupdf.Page, mark: dict, sheets: dict) -> None:
         x, y, w, h = v
         if w <= 0 or h <= 0:
             raise _Problem("'width' and 'height' must be greater than 0.")
-        _inside(page, x, y, x + w, y + h)
+        _inside(page, x, y - h, x + w, y)   # bottom-left at (x, y), as a signing place
         shape = page.new_shape()
-        shape.draw_rect(to_page_rect(page, x, y, x + w, y + h))
+        shape.draw_rect(to_page_rect(page, x, y - h, x + w, y))
         shape.finish(color=_GREY, width=_BOX_WIDTH)
         shape.commit()
 

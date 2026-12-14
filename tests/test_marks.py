@@ -124,7 +124,7 @@ def test_max_width_shrinks_text_that_almost_fits():
 def test_strike_and_box_on_a_rotated_page_land_where_displayed():
     out, report, _ = apply(rotated_form(), [
         {"kind": "strike", "page": 1, "x0": 100, "y0": 300, "x1": 400, "y1": 300},
-        {"kind": "placeholder", "page": 1, "x": 100, "y": 400, "width": 150, "height": 40}], {})
+        {"kind": "placeholder", "page": 1, "x": 100, "y": 440, "width": 150, "height": 40}], {})
     assert all(r["ok"] for r in report)
     f = facts(out, 1)
     assert any(abs(l["x0"] - 100) < 1 and abs(l["x1"] - 400) < 1 and abs(l["y0"] - 300) < 1 for l in f["lines"])
@@ -454,3 +454,9 @@ def test_a_mark_lands_only_on_its_page_when_pages_share_content():
 def test_marks_refuse_a_document_that_repeats_a_page():                # one stored before the open-time check
     with pytest.raises(ValueError, match="Pages 1 and 2 are the same page"):
         apply(repeated_page_form(), [{"kind": "text", "page": 1, "x": 72, "y": 300, "text": "x"}], None)
+
+def test_placeholder_is_anchored_at_its_bottom_left_like_a_signing_place():
+    out, report, _ = apply(flat_form(), [{"kind": "placeholder", "page": 1, "x": 80, "y": 320, "width": 95, "height": 43}], {})
+    assert report[0]["ok"]
+    rects = [d["rect"] for d in pymupdf.open(stream=out, filetype="pdf")[0].get_drawings() if d.get("color") == (0.5, 0.5, 0.5)]
+    assert any(abs(r.x0 - 80) < 1 and abs(r.y0 - 277) < 1 and abs(r.x1 - 175) < 1 and abs(r.y1 - 320) < 1 for r in rects)
