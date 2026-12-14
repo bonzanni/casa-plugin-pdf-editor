@@ -121,9 +121,9 @@ def write_on_pdf(doc_id: str, marks: list[dict] | None = None, fields: dict | No
                  preview_only: bool = False) -> list:
     """Write on the document, making a new version. marks, each with page and points
     from the top-left as displayed: text {x, y (baseline start), text, size?, max_width?}; tick
-    and cross {x, y (centre), size?}; strike {x0, y0, x1, y1}; placeholder {x, y (top-left),
-    width, height}, preview_only only. fields: {name: value} (string, true/false for
-    checkboxes, an option for radio and choice). Returns a report per item and images of the
+    and cross {x, y (centre), size?}; strike {x0, y0, x1, y1}; placeholder {x, y (bottom-left,
+    as a signing place), width, height}, preview_only only. fields: {name: value} (string,
+    true/false for checkboxes, an option for radio and choice). Returns a report per item and images of the
     pages touched. Check the image and fix anything misplaced before showing the operator; a
     mark over a field may be hidden by it. Look at each field you set (zoom with look_at_page's
     region, using the report's rect): a small field can clip a value the report accepted.
@@ -205,7 +205,10 @@ class Place(BaseModel):
 def sign_pdf(doc_id: str, filename: str, version: int, look: str, places: list[Place],
              signer_name: str = "") -> list:
     """Sign the current version after the operator approved this exact draft; needs their
-    approval. filename and version must be the document's current ones (as last shown).
+    approval. Before calling, try every place with a placeholder of the same size in
+    write_on_pdf preview_only and check it clears the text and lines around it: a signing
+    that has to be redone costs the operator another approval. filename and version must be
+    the document's current ones (as last shown).
     places lists every place to sign in this document, each {page, x, y, width}: (x, y) is
     the bottom-left corner in points from the top-left of the page as displayed, width in
     points (height follows: the signature's aspect, or width / 3 for the stamp). One call,
