@@ -690,7 +690,7 @@ def test_a_stored_document_that_repeats_a_page_can_still_be_viewed_and_undone(se
 
 # -- a signing needs the draft the operator was last sent ----------------------------------
 
-NOT_SENT = ("Version {} is not the draft last sent to the operator's chat; nothing was signed. Call "
+NOT_SENT = ("Version {} is not recorded as the draft last sent to the operator's chat; nothing was signed. Call "
             "send_pdf_to_chat so they see it, then sign_pdf again with the version it returns")
 
 

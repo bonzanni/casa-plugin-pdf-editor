@@ -248,7 +248,7 @@ def sign_pdf(doc_id: str, filename: str, version: int, look: str, places: list[P
             raise ValueError(f"the document changed since version {version}; show the current "
                              "draft and ask again")
         if not doc.sent:
-            raise ValueError(f"Version {version} is not the draft last sent to the operator's chat; "
+            raise ValueError(f"Version {version} is not recorded as the draft last sent to the operator's chat; "
                              "nothing was signed. Call send_pdf_to_chat so they see it, then sign_pdf "
                              "again with the version it returns (the operator is asked to approve again).")
         signed = docs.version_bytes(doc_id, version)   # the approved version's own bytes
