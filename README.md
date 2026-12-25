@@ -23,7 +23,7 @@ Assign it to the main assistant: getting a file sent in chat into the plugin nee
 1. You send a PDF in chat, or point at an email attachment (Gmail's `download_attachment` puts it in Casa's handoff folder).
 2. The assistant opens it, looks at the pages and fills them in, asking you only for what it does not know.
 3. It sends you the draft, named `<file> (draft).pdf`.
-4. If the form needs a signature, it tells you what it will sign and with which look; Casa asks you to approve.
+4. If the form needs a signature, it tells you what it will sign and with which look; Casa asks you to approve. The plugin signs only the draft you were sent last: if the assistant asks to sign anything else, the signing is refused after your approval, the assistant sends the draft, and Casa asks you again.
 5. It sends you the signed file, named `<file> (signed).pdf`. To email it, it hands the file to Gmail, which asks for your approval again before sending.
 
 ## Tools
@@ -34,8 +34,8 @@ Assign it to the main assistant: getting a file sent in chat into the plugin nee
 | `look_at_page` | One page's image (with a ruler in PDF points) and facts; `region` zooms in on an area at double resolution |
 | `write_on_pdf` | Add marks (text, tick, cross, strike, and a grey `placeholder` box for trying a position) and form-field values, making a new version. Returns a report per item and images of the pages touched. `preview_only` draws without storing |
 | `undo_last_write` | Drop the current version and go back to the one before (a signing is undone too) |
-| `send_pdf_to_chat` | Send the current version to your chat as `(draft)` or `(signed)`, and return the `version` sent and `handoff_path`, the same PDF for another plugin. The only tool that returns a path |
-| `sign_pdf` ⚠️ | Sign the current version with the `handwritten` or `stamp` look, at every place listed in `places` (one approval). Names the file and version; a version other than the current one is refused. A signed version can be signed again to add a place |
+| `send_pdf_to_chat` | Send the current version to your chat as `(draft)` or `(signed)`, and return the `version` sent and `handoff_path`, the same PDF for another plugin. The only tool that returns a path. The plugin records which version was sent last |
+| `sign_pdf` ⚠️ | Sign the current version with the `handwritten` or `stamp` look, at every place listed in `places` (one approval). Names the file and version; a version other than the current one is refused, and so is one that is not the draft last sent to your chat. A signed version can be signed again to add a place, once it has been sent |
 | `preview_signature` | Clean a photo of a handwritten signature and show you the result in chat; returns a `preview_id` |
 | `store_signature` ⚠️ | Store the previewed signature (named by its `preview_id`) as the one used for signing, replacing any earlier one |
 | `signature_status` | Whether a signature is stored (and its height-to-width `aspect`), and whether a preview is pending |
@@ -71,7 +71,7 @@ The assistant says beforehand which look applies. The signed version is final: f
 - Form text fields take only Western European characters; for other characters the assistant writes a text mark instead, which covers what the bundled DejaVu Sans font has.
 - The signature photo you send also sits in Casa's inbox and handoff folder for their normal retention (seven days in the handoff folder), which the plugin does not control.
 - Working documents are kept 7 days, then removed.
-- If Casa itself freezes for more than 60 seconds while sending a file to your chat, the assistant can receive the file's handoff path without the file having reached you. Signing and emailing still each need your approval.
+- If Casa itself freezes for more than 60 seconds while sending a file to your chat, the assistant can receive the file's handoff path without the file having reached you, and the plugin counts that draft as sent. Signing and emailing still each need your approval.
 
 ## Uninstalling
 

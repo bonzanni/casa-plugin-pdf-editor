@@ -27,6 +27,14 @@ def test_versions_and_undo(store, tmp_path):
     with pytest.raises(Refused): store.undo(doc.id)
     assert store.add_version(doc.id, b"%PDF-4") == 4 and store.get(doc.id).version == 4
 
+def test_only_the_version_recorded_as_sent_is_the_sent_one(store, tmp_path):
+    doc = store.open(in_handoff(tmp_path, flat_form()))
+    assert doc.sent is False
+    store.mark_sent(doc.id, 0); assert store.get(doc.id).sent is True
+    store.add_version(doc.id, b"%PDF-1"); assert store.get(doc.id).sent is False
+    store.undo(doc.id); assert store.get(doc.id).sent is True      # version 0 again, the one sent
+    store.mark_sent(doc.id, None); assert store.get(doc.id).sent is False
+
 def test_signed_version_and_latest_unsigned(store, tmp_path):
     doc = store.open(in_handoff(tmp_path, flat_form()))
     store.add_version(doc.id, b"%PDF-draft"); store.add_version(doc.id, b"%PDF-signed", signed=True)

@@ -2,7 +2,8 @@
 
 Layout::
 
-    <root>/documents/<id>/meta.json     filename, live versions, highest number, creation time
+    <root>/documents/<id>/meta.json     filename, live versions, highest number, creation time,
+                                        the version last sent to the chat
     <root>/documents/<id>/v0.pdf        the original, as captured from the handoff folder
     <root>/documents/<id>/v1.pdf ...    one file per change
     <root>/documents.lock               the lock every use of the store takes; never deleted
@@ -105,6 +106,7 @@ class Doc:
     signed: bool
     pages: int
     has_digital_signature: bool
+    sent: bool      # this version is the one last sent to the operator's chat
 
 
 def _write_atomic(path: str, data: bytes) -> None:
@@ -259,7 +261,17 @@ class Store:
         current = meta["versions"][-1]
         return Doc(id=doc_id, filename=meta["filename"], version=current["n"],
                    signed=current["signed"], pages=meta["pages"],
-                   has_digital_signature=meta["has_digital_signature"])
+                   has_digital_signature=meta["has_digital_signature"],
+                   sent=meta.get("sent") == current["n"])
+
+    @_under_lock
+    def mark_sent(self, doc_id: str, n: int | None) -> None:
+        """Record version ``n`` as the one last sent to the operator's chat; ``None`` forgets
+        it. Numbers are never reused, so the record of a dropped version matches no other."""
+        path, meta = self._meta(doc_id)
+        if meta.get("sent") != n:
+            meta["sent"] = n
+            self._save_meta(path, meta)
 
     @_under_lock
     def add_version(self, doc_id: str, pdf_bytes: bytes, *, signed: bool = False) -> int:
