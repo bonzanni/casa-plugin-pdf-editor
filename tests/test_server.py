@@ -40,6 +40,11 @@ def place(x=72, y=720, width=180, page=1):
     return {"page": page, "x": x, "y": y, "width": width}
 
 
+def send(doc):
+    """Send the current version to the chat, as a signing needs; the version sent."""
+    return js(call("send_pdf_to_chat", doc_id=doc))["version"]
+
+
 def stamps(handoff_path):
     return page_text(handoff_path).count("SIGNED ELECTRONICALLY")
 
@@ -107,7 +112,7 @@ def test_preview_only_stores_nothing_and_nothing_applied_adds_no_version(server,
 def test_sign_refusals(server, tmp_path):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("A. Example"))
-    sign = dict(doc_id=doc, filename="form.pdf", version=1, look="stamp", places=[place(72, 720, 180)], signer_name="A. Example")
+    sign = dict(doc_id=doc, filename="form.pdf", version=send(doc), look="stamp", places=[place(72, 720, 180)], signer_name="A. Example")
     with pytest.raises(Exception, match="other.pdf"): call("sign_pdf", **{**sign, "filename": "other.pdf"})
     with pytest.raises(Exception, match="no signature is stored; use look 'stamp' or register one"):
         call("sign_pdf", **{**sign, "look": "handwritten"})
@@ -124,7 +129,7 @@ def test_sign_refusals(server, tmp_path):
 def test_one_signing_covers_every_place(server, tmp_path):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("one"))
-    signed = call("sign_pdf", doc_id=doc, filename="form.pdf", version=1, look="stamp",
+    signed = call("sign_pdf", doc_id=doc, filename="form.pdf", version=send(doc), look="stamp",
                   places=[place(72, 720), place(320, 720), place(72, 400)], signer_name="A. Example")
     assert [c.type for c in signed] == ["image", "text"]                  # page 1 shown once
     out = js(signed)
@@ -136,10 +141,12 @@ def test_a_signed_version_can_be_signed_again(server, tmp_path):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("one"))
     sign = dict(doc_id=doc, filename="form.pdf", look="stamp", signer_name="A. Example")
-    assert js(call("sign_pdf", **sign, version=1, places=[place(72, 720)]))["version"] == 2
+    assert js(call("sign_pdf", **sign, version=send(doc), places=[place(72, 720)]))["version"] == 2
     with pytest.raises(Exception, match="changed since version 1"):       # the first approval is spent
         call("sign_pdf", **sign, version=1, places=[place(320, 720)])
-    again = js(call("sign_pdf", **sign, version=2, places=[place(320, 720)]))
+    with pytest.raises(Exception, match=NOT_SENT.format(2)):               # the signed version is a draft like any other
+        call("sign_pdf", **sign, version=2, places=[place(320, 720)])
+    again = js(call("sign_pdf", **sign, version=send(doc), places=[place(320, 720)]))
     assert again == {"version": 3, "signed": True, "pages": [1]}
     assert stamps(js(call("send_pdf_to_chat", doc_id=doc))["handoff_path"]) == 2
     rewritten = js(call("write_on_pdf", doc_id=doc, marks=text("two")))   # back to the unsigned version 1
@@ -157,7 +164,7 @@ def test_an_approval_for_one_version_cannot_sign_another(server, tmp_path):
     call("undo_last_write", doc_id=doc); call("undo_last_write", doc_id=doc)
     assert js(call("write_on_pdf", doc_id=doc, marks=text("three")))["version"] == 3
     with pytest.raises(Exception, match="changed since version 1"): call("sign_pdf", **sign)
-    assert js(call("sign_pdf", **{**sign, "version": 3}))["signed"] is True
+    assert js(call("sign_pdf", **{**sign, "version": send(doc)}))["signed"] is True
 
 
 def test_a_write_from_another_session_before_signing_is_refused(server, tmp_path, monkeypatch):
@@ -194,10 +201,10 @@ def test_undo_returns_the_current_version_and_page_one(server, tmp_path):
 def test_writing_after_signing_starts_from_unsigned(server, tmp_path):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("one"))
-    call("sign_pdf", doc_id=doc, filename="form.pdf", version=1, look="stamp", places=[place(72, 720, 180)], signer_name="A. Example")
+    call("sign_pdf", doc_id=doc, filename="form.pdf", version=send(doc), look="stamp", places=[place(72, 720, 180)], signer_name="A. Example")
     again = js(call("write_on_pdf", doc_id=doc, marks=[{"kind": "text", "page": 1, "x": 72, "y": 500, "text": "more"}]))
     assert again["signature_removed"] is True and again["version"] == 3
-    call("sign_pdf", doc_id=doc, filename="form.pdf", version=3, look="stamp", places=[place(72, 720, 180)], signer_name="A. Example")
+    call("sign_pdf", doc_id=doc, filename="form.pdf", version=send(doc), look="stamp", places=[place(72, 720, 180)], signer_name="A. Example")
     tried = js(call("write_on_pdf", doc_id=doc, preview_only=True, marks=text("try")))
     assert tried["signature_removed"] is True and tried["version"] == 4
     call("undo_last_write", doc_id=doc)
@@ -223,7 +230,7 @@ def test_signature_registration(server, tmp_path):
     stored = js(call("store_signature", preview_id=turned))
     assert stored["stored"] is True and stored["pending"] is False and stored["aspect"] > 1   # turned: taller than wide
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
-    signed = call("sign_pdf", doc_id=doc, filename="form.pdf", version=0, look="handwritten", places=[place(72, 720, 60), place(320, 720, 60)])
+    signed = call("sign_pdf", doc_id=doc, filename="form.pdf", version=send(doc), look="handwritten", places=[place(72, 720, 60), place(320, 720, 60)])
     assert signed[0].type == "image" and js(signed)["signed"] is True
     _, data = casa_handoff.capture(js(call("send_pdf_to_chat", doc_id=doc))["handoff_path"])
     assert len(pymupdf.open(stream=data, filetype="pdf")[0].get_image_info()) == 2   # placed twice
@@ -336,7 +343,8 @@ def every_tool_result(server, tmp_path) -> dict[str, str]:
     run("look_at_page", doc_id=doc)
     run("write_on_pdf", doc_id=doc, marks=text("one"))
     run("undo_last_write", doc_id=doc)
-    version = run("write_on_pdf", doc_id=doc, marks=text("two"))["version"]
+    run("write_on_pdf", doc_id=doc, marks=text("two"))
+    version = run("send_pdf_to_chat", doc_id=doc)["version"]
     run("sign_pdf", doc_id=doc, filename="form.pdf", version=version, look="handwritten", places=[place(72, 720, 60)])
     run("send_pdf_to_chat", doc_id=doc)
     run("erase_pdf_documents")
@@ -443,7 +451,7 @@ def test_a_reader_does_not_delete_a_version_being_written(server, tmp_path):
 def test_a_write_after_signing_starts_from_the_unsigned_version(server, tmp_path):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("one"))
-    assert js(call("sign_pdf", doc_id=doc, version=1, **SIGN))["signed"] is True
+    assert js(call("sign_pdf", doc_id=doc, version=send(doc), **SIGN))["signed"] is True
     again = js(call("write_on_pdf", doc_id=doc, marks=[{"kind": "text", "page": 1, "x": 72, "y": 500, "text": "more"}]))
     assert again["signature_removed"] is True and again["version"] == 3
     store = Store(str(tmp_path / "data"))
@@ -455,7 +463,7 @@ def test_a_write_after_signing_starts_from_the_unsigned_version(server, tmp_path
 def test_signing_a_version_that_moved_is_refused(server, tmp_path):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("one"))
-    shown = js(call("look_at_page", doc_id=doc))["version"]             # the draft the approval is for
+    shown = send(doc)                                                    # the draft the approval is for
     with child(call_once, "write_on_pdf", {"doc_id": doc, "marks": text("two")}) as writer:
         assert writer.told() == "ready"
         writer.tell()
@@ -479,7 +487,7 @@ def test_a_write_waits_while_a_version_is_being_signed(server, tmp_path, monkeyp
             return draw(*args, **kwargs)
 
         monkeypatch.setattr(signature, "draw_stamp", drawing)
-        signed = js(call("sign_pdf", doc_id=doc, version=1, **SIGN))
+        signed = js(call("sign_pdf", doc_id=doc, version=send(doc), **SIGN))
         wrote = writer.told()
     assert seen == {"writer": "attempting", "waits": True}
     assert signed["version"] == 2 and wrote["version"] == 3 and wrote["signature_removed"] is True
@@ -489,7 +497,7 @@ def test_a_write_waits_while_a_version_is_being_signed(server, tmp_path, monkeyp
 def test_what_is_sent_is_the_version_it_is_named_for(server, tmp_path, monkeypatch):
     doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
     call("write_on_pdf", doc_id=doc, marks=text("one"))
-    call("sign_pdf", doc_id=doc, version=1, **SIGN)
+    call("sign_pdf", doc_id=doc, version=send(doc), **SIGN)
     signed_bytes = Store(str(tmp_path / "data")).latest_bytes(doc)
     deposited, seen = [], {}
 
@@ -611,7 +619,7 @@ def test_an_edit_that_marks_nothing_adds_no_version_and_a_preview_adds_none(serv
     assert js(failed)["note"] == "Nothing was applied; the document is unchanged."
     assert history(tmp_path, doc) == untouched
     call("write_on_pdf", doc_id=doc, marks=text("one"))
-    call("sign_pdf", doc_id=doc, version=1, **SIGN)
+    call("sign_pdf", doc_id=doc, version=send(doc), **SIGN)
     tried = js(call("write_on_pdf", doc_id=doc, marks=text("try"), preview_only=True))
     assert tried["signature_removed"] is True and tried["version"] == 2    # a signed document's too
     assert history(tmp_path, doc)[0] == [0, 1, 2]
@@ -674,6 +682,121 @@ def test_a_stored_document_that_repeats_a_page_can_still_be_viewed_and_undone(se
     assert [v["n"] for v in json.load(open(tmp_path / "data" / "documents" / doc / "meta.json"))["versions"]] == [0, 1]
     with pytest.raises(Exception, match="Pages 1 and 2 are the same page"):
         call("write_on_pdf", doc_id=doc, marks=text("x"))
+    store.mark_sent(doc, 1)                                 # as if sent: the signing gets as far as the page check
     with pytest.raises(Exception, match="Pages 1 and 2 are the same page"):
         call("sign_pdf", doc_id=doc, version=1, **SIGN)
 
+
+
+# -- a signing needs the draft the operator was last sent ----------------------------------
+
+NOT_SENT = ("Version {} is not the draft last sent to the operator's chat; nothing was signed. Call "
+            "send_pdf_to_chat so they see it, then sign_pdf again with the version it returns")
+
+
+def test_a_version_never_sent_to_the_chat_is_not_signed(server, tmp_path):
+    # issue #5: open, look, write the date, sign; no send_pdf_to_chat in between
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    with pytest.raises(Exception, match=NOT_SENT.format(0)):              # the untouched original too
+        call("sign_pdf", doc_id=doc, version=0, **SIGN)
+    call("look_at_page", doc_id=doc)
+    call("write_on_pdf", doc_id=doc, marks=text("2026-12-24"))
+    with pytest.raises(Exception, match=NOT_SENT.format(1)):
+        call("sign_pdf", doc_id=doc, version=1, **SIGN)
+    assert history(tmp_path, doc)[0] == [0, 1] and Store(str(tmp_path / "data")).get(doc).signed is False
+    sent = js(call("send_pdf_to_chat", doc_id=doc))
+    assert js(call("sign_pdf", doc_id=doc, version=sent["version"], **SIGN)) == {"version": 2, "signed": True, "pages": [1]}
+
+
+def test_only_the_draft_sent_last_is_signed(server, tmp_path):
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    call("write_on_pdf", doc_id=doc, marks=text("one"))
+    assert send(doc) == 1
+    call("write_on_pdf", doc_id=doc, marks=text("two"))                   # version 2, never sent
+    with pytest.raises(Exception, match=NOT_SENT.format(2)): call("sign_pdf", doc_id=doc, version=2, **SIGN)
+    call("undo_last_write", doc_id=doc)                                   # back to 1, still the one sent last
+    call("write_on_pdf", doc_id=doc, marks=text("three"))                 # version 3
+    assert send(doc) == 3
+    call("undo_last_write", doc_id=doc)                                   # back to 1: the chat's last draft is 3
+    with pytest.raises(Exception, match=NOT_SENT.format(1)): call("sign_pdf", doc_id=doc, version=1, **SIGN)
+    assert js(call("sign_pdf", doc_id=doc, version=send(doc), **SIGN))["version"] == 4
+    assert history(tmp_path, doc)[0] == [0, 1, 4]
+
+
+def test_a_version_sent_then_reached_again_by_undo_is_signed(server, tmp_path):
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    call("write_on_pdf", doc_id=doc, marks=text("one"))
+    assert send(doc) == 1
+    call("write_on_pdf", doc_id=doc, marks=text("two")); call("undo_last_write", doc_id=doc)
+    assert js(call("sign_pdf", doc_id=doc, version=1, **SIGN))["signed"] is True
+
+
+def test_a_send_that_fails_leaves_no_draft_to_sign(server, tmp_path, monkeypatch):
+    import casa_broker
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    assert send(doc) == 0
+    call("write_on_pdf", doc_id=doc, marks=text("one"))
+
+    def refused(*a, **k):
+        raise casa_broker.DepositFailed("broker_down")
+
+    monkeypatch.setattr(delivery, "_deposit_file", refused)
+    with pytest.raises(Exception, match="nothing was sent"): call("send_pdf_to_chat", doc_id=doc)
+    with pytest.raises(Exception, match=NOT_SENT.format(1)): call("sign_pdf", doc_id=doc, version=1, **SIGN)
+    call("undo_last_write", doc_id=doc)                                   # nor the one sent before it
+    with pytest.raises(Exception, match=NOT_SENT.format(0)): call("sign_pdf", doc_id=doc, version=0, **SIGN)
+    with child(call_once, "look_at_page", {"doc_id": doc}) as second:     # the failed send let go of the lock
+        assert second.told() == "ready"
+        second.tell()
+        assert second.told() == "attempting" and second.told()["version"] == 0
+
+
+def test_a_send_whose_record_cannot_be_written_is_still_a_send(server, tmp_path, monkeypatch):
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    assert send(doc) == 0
+    call("write_on_pdf", doc_id=doc, marks=text("one"))
+    save, saves = Store._save_meta, []
+
+    def second_save_fails(path, meta):     # the earlier record is forgotten; the new one cannot be written
+        saves.append(meta.get("sent"))
+        if len(saves) == 2:
+            raise OSError(28, "No space left on device")
+        return save(path, meta)
+
+    monkeypatch.setattr(Store, "_save_meta", staticmethod(second_save_fails))
+    sent = js(call("send_pdf_to_chat", doc_id=doc))                       # delivered, and it says so
+    monkeypatch.setattr(Store, "_save_meta", staticmethod(save))
+    assert saves == [None, 1] and sent["version"] == 1 and "one" in page_text(sent["handoff_path"])
+    with pytest.raises(Exception, match=NOT_SENT.format(1)): call("sign_pdf", doc_id=doc, version=1, **SIGN)
+    call("undo_last_write", doc_id=doc)                                   # the draft sent before is not signed either
+    with pytest.raises(Exception, match=NOT_SENT.format(0)): call("sign_pdf", doc_id=doc, version=0, **SIGN)
+
+
+def test_nothing_comes_between_a_delivery_and_its_record(server, tmp_path, monkeypatch):
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    assert send(doc) == 0
+    call("write_on_pdf", doc_id=doc, marks=text("one"))
+    seen = {}
+    with child(call_once, "undo_last_write", {"doc_id": doc}) as undo:
+        assert undo.told() == "ready"
+
+        def deposit(*a, **k):              # Casa has the file; the record is not written yet
+            undo.tell()
+            seen["undo"] = undo.told()
+            seen["waits"] = undo.silent_for(0.5)
+            return REFERENCE
+
+        monkeypatch.setattr(delivery, "_deposit_file", deposit)
+        assert send(doc) == 1
+        undone = undo.told()
+    assert seen == {"undo": "attempting", "waits": True} and undone == {"version": 0, "signed": False}
+    with pytest.raises(Exception, match=NOT_SENT.format(0)):              # the chat's last draft is version 1
+        call("sign_pdf", doc_id=doc, version=0, **SIGN)
+
+
+def test_a_document_stored_before_sends_were_recorded_needs_one_send(server, tmp_path):
+    doc = js(call("open_pdf", path=in_handoff(tmp_path, flat_form())))["doc_id"]
+    meta = tmp_path / "data" / "documents" / doc / "meta.json"
+    assert "sent" not in json.loads(meta.read_text())                     # as 0.2.2 stored it
+    with pytest.raises(Exception, match=NOT_SENT.format(0)): call("sign_pdf", doc_id=doc, version=0, **SIGN)
+    assert js(call("sign_pdf", doc_id=doc, version=send(doc), **SIGN))["signed"] is True

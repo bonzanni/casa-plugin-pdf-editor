@@ -9,8 +9,10 @@ is the reason sentence; anything else propagates. The stores are built from
 Several server processes of one install share the data folder. A tool that touches a
 document does so inside the store's lock (``Store.locked``), from its first read to its
 last write, so what it reports and what it uses or stores belong to one state of the
-document. Rendering pages, computing a preview and delivering to Casa happen after the
-lock is released, on the bytes read under it.
+document. Rendering pages and computing a preview happen after the lock is released, on
+the bytes read under it. ``send_pdf_to_chat`` keeps the lock through its delivery to Casa
+(at most the broker's timeout): the version recorded as last sent is then the last one
+delivered, and ``sign_pdf`` signs no other.
 
 ``send_pdf_to_chat`` and ``preview_signature`` are capability tools in Casa's
 result contract: their result is JSON only (Casa's parser rejects images), with
@@ -176,18 +178,23 @@ def undo_last_write(doc_id: str) -> list:
 def send_pdf_to_chat(doc_id: str, caption: str = "", version: int | None = None) -> str:
     """Send the current version to the operator's chat, named '<file> (draft).pdf' or
     '<file> (signed).pdf', with an optional one-line caption. Use it to show a draft before
-    asking to sign, and to deliver the signed result. version, if given, must be the current
-    one (pass the version sign_pdf returned when delivering the signed result). Returns the
-    version sent (sign that version) and handoff_path, the same PDF for another plugin (for
-    example to attach to an email)."""
+    asking to sign (sign_pdf signs only the version sent last), and to deliver the signed
+    result. version, if given, must be the current one (pass the version sign_pdf returned
+    when delivering the signed result). Returns the version sent (sign that version) and
+    handoff_path, the same PDF for another plugin (for example to attach to an email)."""
     docs = _docs()
-    with docs.locked():     # the name it is sent under, the version and the bytes are one version's
+    with docs.locked():     # read, deliver and record as one step: no other send, write or signing between
         doc = docs.get(doc_id)
         if version is not None and version != doc.version:
             raise ValueError(f"The document is now at version {doc.version}, not {version}; "
                              "nothing was sent. Look at it again before sending.")
         data = docs.latest_bytes(doc_id)
-    sent = delivery.send_pdf(data, doc.filename, signed=doc.signed, caption=caption)
+        docs.mark_sent(doc_id, None)    # forget the draft sent before: whatever fails below, it is not signed
+        sent = delivery.send_pdf(data, doc.filename, signed=doc.signed, caption=caption)
+        try:
+            docs.mark_sent(doc_id, doc.version)
+        except OSError:
+            pass    # the file is sent, and the call says so; with no record, signing asks for it again
     return _ok({**sent, "version": doc.version})
 
 
@@ -204,11 +211,12 @@ class Place(BaseModel):
 @_plain
 def sign_pdf(doc_id: str, filename: str, version: int, look: str, places: list[Place],
              signer_name: str = "") -> list:
-    """Sign the current version after the operator approved this exact draft; needs their
-    approval. Before calling, try every place with a placeholder of the same size in
-    write_on_pdf preview_only and check it clears the text and lines around it: a signing
-    that has to be redone costs the operator another approval. filename and version must be
-    the document's current ones (as last shown).
+    """Sign the current version; needs the operator's approval. It must be the draft last sent
+    to their chat: send_pdf_to_chat first and pass the version it returned. Any other version
+    is refused, and by then their approval is spent. Before calling, try every place with a
+    placeholder of the same size in write_on_pdf preview_only and check it clears the text
+    and lines around it: a signing that has to be redone costs the operator another approval.
+    filename and version must be the document's current ones.
     places lists every place to sign in this document, each {page, x, y, width}: (x, y) is
     the bottom-left corner in points from the top-left of the page as displayed, width in
     points (height follows: the signature's aspect, or width / 3 for the stamp). One call,
@@ -239,6 +247,10 @@ def sign_pdf(doc_id: str, filename: str, version: int, look: str, places: list[P
         if version != doc.version:
             raise ValueError(f"the document changed since version {version}; show the current "
                              "draft and ask again")
+        if not doc.sent:
+            raise ValueError(f"Version {version} is not the draft last sent to the operator's chat; "
+                             "nothing was signed. Call send_pdf_to_chat so they see it, then sign_pdf "
+                             "again with the version it returns (the operator is asked to approve again).")
         signed = docs.version_bytes(doc_id, version)   # the approved version's own bytes
         for p in places:   # every place is drawn before anything is stored: one refusal signs nothing
             signed = draw(signed, page=p.page, x=p.x, y=p.y, width=p.width)
